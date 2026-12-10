@@ -18,6 +18,7 @@ WorkBuddy 的会话按 `user_id` 存在本机 SQLite 里（`~/.workbuddy/workbud
 - 写库前用 SQLite 在线备份接口做一致快照（含 WAL），备份在 `backups/`
 - 单个事务内完成，结束跑 `integrity_check`
 - 默认只迁本地来源（`transport` 为 `local` 或空）的会话；`cloud`/`teams` 来源留在旧账号，避免和云端对不上
+- 定时任务默认不迁：旧账号的任务多数已软删或停摆，硬改归属一旦和新建的重名就会重复执行；恢复方式是在客户端重建一条，再删旧的
 - 默认演习（dry-run），加 `--apply` 才写库；脚本幂等，重复跑影响 0 行
 - 所有操作只在本机，不上传任何数据
 

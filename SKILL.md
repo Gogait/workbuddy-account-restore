@@ -50,11 +50,13 @@ description: WorkBuddy 换了登录账号、重装或切换用户后，侧边栏
 | `sessions.user_id` | 旧 → 新，只迁 `transport` 为 `local` 或空的 |
 | `sessions.space_id` | 指向的 space 改到新账号已有的 space（`--spaces merge`，默认） |
 | `spaces.user_id` | 整块 space 迁给新账号，保留原分组（`--spaces move`，可选） |
-| `automations.owner_user_id` | 旧 → 新（或同名 `user_id` 列） |
-| `automation_delivery_outbox.owner_user_id` | 旧 → 新 |
+| `automations.owner_user_id` | 旧 → 新，**必须显式加 `--with-automations`**，默认跳过 |
+| `automation_delivery_outbox.owner_user_id` | 同上，跟随 `--with-automations` |
 
 要点：
 - **默认不迁 `transport` 是 `cloud`/`teams` 的会话**。那是云端绑在旧账号下的，改本地归属没意义，还可能和云端对不上。确实要迁加 `--include-cloud`。
+- **`automations` 默认不迁**，原因见下面"常见坑"第一条。只迁会话，先重启确认界面正常，再单独处理定时任务。
+- `automations` 的正确恢复路径是**在客户端里重建**：用新账号建一条同样的任务（名称、提示词、频率照抄），确认跑通后再删旧的那条。这样 `owner`、模型、技能、权限模式都由平台自己写，比改库可靠。
 - 脚本幂等，重复跑第二次影响 0 行。
 - 会话正文一个字都不用搬。
 
@@ -72,7 +74,9 @@ description: WorkBuddy 换了登录账号、重装或切换用户后，侧边栏
 - `deleted_at` 的 `null` 和 `-1` 都算"未删除"（`-1` 是已从列表移除但保留）。统计有效会话两个都要算，否则会少算一大截。
 - 迁完界面还看不到：检查 `sessions.space_id` 指向的 space 是否已经属于新账号。侧边栏是按 space 分组的。
 - 用户级 `MEMORY.md` 不跟数据走。需要的话手工把 `user-<旧>-personal\MEMORY.md` 复制到 `user-<新>-personal\MEMORY.md`（写文件用 `io.open(..., encoding='utf-8', newline='')`）。
-- **`automations` 最容易漏**：只迁 `sessions` 不迁 `automations`，定时任务还挂在旧账号上不会跑。迁之前先看有没有**同名重复任务**，两条都 ACTIVE 会重复执行。
+- **判断定时任务活着没有，别只看 `status`**。软删的行 `status` 仍是 `ACTIVE`，但 `deleted_at` 非空；停摆的行 `next_run_at` 早于今天。换账号后旧 owner 的任务基本就这两种状态——界面看不见、也不会执行，都是无害的孤儿行。
+- **不要为了"清理"孤儿行去直接改 `automations` 表**。定时任务有专门的接口，绕过去改容易状态不一致。客户端里看不到旧账号的任务，留着没有危害。
+- **别靠改 owner 迁移任务**。改过来的任务如果和新建的重名，两条都被调度就会重复执行（比如日志清理跑两遍）。宁可重建一条新的，再删旧的。
 - 别只看 `workbuddy.db` 就说"没有"：还有 `edge-sync-mapping-v4.db`，但前者才是会话所在。
 - 回滚：关掉客户端，把 `backups\workbuddy-*.db` 覆盖回 `workbuddy.db`，同时删掉同目录的 `-wal`、`-shm`。
 
@@ -82,7 +86,7 @@ description: WorkBuddy 换了登录账号、重装或切换用户后，侧边栏
 - [ ] `integrity_check` 输出 `ok`
 - [ ] 新账号会话数 = 原有 + 迁入
 - [ ] 抽 20 条有效会话，正文 jsonl 都存在
-- [ ] `automations` 的 owner 全部指向当前账号，且没有重复任务
+- [ ] 定时任务按"重建 + 删旧"处理过，或已确认旧 owner 的条目都是软删/停摆的孤儿行
 - [ ] 重启客户端后侧边栏能看到旧会话
 - [ ] 备份文件在 `backups\` 下，路径已记录
 

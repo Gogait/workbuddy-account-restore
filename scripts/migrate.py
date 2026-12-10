@@ -14,6 +14,8 @@
 
 不改动：会话正文 projects/*/*.jsonl（不按账号存，无需搬）。
 默认不迁来源为 cloud/teams 的会话（那是云端绑在旧账号上的）。
+默认不动 automations：旧账号的任务通常已停摆或已软删，硬改 owner 会和新建的任务重名重复执行，
+正确做法是在客户端里重建一条、再删旧的；确实要整行搬过去加 --with-automations。
 """
 import argparse
 import datetime
@@ -82,6 +84,8 @@ def main():
                     help="merge=会话挂到新账号现有 space（默认）；move=连 spaces 表一起迁")
     ap.add_argument("--include-cloud", action="store_true",
                     help="连 cloud/teams 来源的会话也迁（默认保留在旧账号，避免和云端冲突）")
+    ap.add_argument("--with-automations", action="store_true",
+                    help="连定时任务一起改归属（默认跳过：同名任务会重复执行，优先在客户端重建）")
     a = ap.parse_args()
 
     con = connect()
@@ -124,10 +128,16 @@ def main():
             plan.append(("sessions.space_id", "select count(*) from sessions where space_id in (%s)" % ph, tuple(old_spaces)))
     if a.spaces == "move" and table_exists(con, "spaces"):
         plan.append(("spaces.user_id", "select count(*) from spaces where user_id=?", (old,)))
+    auto_note = None
     if table_exists(con, "automations"):
         col = "owner_user_id" if "owner_user_id" in columns(con, "automations") else "user_id"
-        plan.append(("automations." + col, "select count(*) from automations where %s=?" % col, (old,)))
-    if table_exists(con, "automation_delivery_outbox"):
+        alive = " and (deleted_at is null or deleted_at='')" if "deleted_at" in columns(con, "automations") else ""
+        n_alive = con.execute("select count(*) from automations where %s=?%s" % (col, alive), (old,)).fetchone()[0]
+        if a.with_automations:
+            plan.append(("automations." + col, "select count(*) from automations where %s=?" % col, (old,)))
+        else:
+            auto_note = n_alive
+    if a.with_automations and table_exists(con, "automation_delivery_outbox"):
         plan.append(("outbox.owner_user_id",
                      "select count(*) from automation_delivery_outbox where owner_user_id=?", (old,)))
 
@@ -137,6 +147,10 @@ def main():
     kept = con.execute("select count(*) from sessions where user_id=? and transport in ('cloud','teams')", (old,)).fetchone()[0] if has_transport else 0
     if kept and not a.include_cloud:
         print("  保留在旧账号（云端来源）      %d 行" % kept)
+    if auto_note is not None:
+        print("  跳过 automations              %d 条有效任务" % auto_note)
+        print("  定时任务不要改 owner 硬迁：同名任务会重复执行。正确做法是在客户端里")
+        print("  重建一条归当前账号的任务，再把旧的那条删掉。确实要把整行搬过去，加 --with-automations。")
     print()
 
     if not a.apply:
@@ -160,12 +174,12 @@ def main():
     if old_spaces and new_space and a.spaces == "move":
         # 旧 space 归属新账号，会话不用改 space_id，分组原样保留
         changes["spaces.user_id"] = con.execute("update spaces set user_id=? where user_id=?", (new, old)).rowcount
-    if table_exists(con, "automations"):
+    if a.with_automations and table_exists(con, "automations"):
         col = "owner_user_id" if "owner_user_id" in columns(con, "automations") else "user_id"
         changes["automations." + col] = con.execute(
             "update automations set %s=? where %s=?" % (col, col), (new, old)
         ).rowcount
-    if table_exists(con, "automation_delivery_outbox"):
+    if a.with_automations and table_exists(con, "automation_delivery_outbox"):
         changes["outbox.owner_user_id"] = con.execute(
             "update automation_delivery_outbox set owner_user_id=? where owner_user_id=?", (new, old)
         ).rowcount

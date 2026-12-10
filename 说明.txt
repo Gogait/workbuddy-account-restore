@@ -102,12 +102,13 @@ WorkBuddy 换账号后找回旧账号数据
 
   sessions 表里这些会话的 user_id          旧账号 -> 当前账号
   sessions 表里这些会话的 space_id          指向当前账号已有的 space
-  automations 表的 owner_user_id            旧账号 -> 当前账号
-  automation_delivery_outbox 的 owner_user_id  旧账号 -> 当前账号
 
 默认只迁本地来源（transport 是 local 或空）的会话。云端来源（cloud、teams）
 的会话留在旧账号，因为那是绑在云端账号上的，改本地归属没有意义，
 反而可能和云端数据对不上。确实要迁就加 --include-cloud。
+
+定时任务默认不动，处理办法见第六节最后一条。确实要把整行搬过去，
+才加 --with-automations 参数。
 
 如果希望保留旧账号原来的空间分组，把 sessions 挂到原来的 space 而不是
 合并进新 space，用 --spaces move。
@@ -138,10 +139,19 @@ WorkBuddy 换账号后找回旧账号数据
   需要的话手工复制到 user-<新ID>-personal/MEMORY.md。
   写文件要用 utf-8 加 newline='' 的方式，否则换行符会被改写。
 
-定时任务最容易漏
-  只迁会话不迁 automations，定时任务还挂在旧账号上，不会执行。
-  迁之前先看看有没有同名重复任务，两条都启用会重复跑。
-  比如"清理沙箱日志"这种，宁可删掉旧的那条，别两条都留着。
+定时任务不要靠改归属来恢复
+  换账号后旧账号名下的定时任务，通常处在两种状态之一：
+    deleted_at 有值        已经软删过，但 status 仍然显示 ACTIVE
+    next_run_at 比今天早    调度已经停摆，不会再触发
+  这两种都是界面上看不到、也不会执行的残留记录，留着没有危害，
+  不必费劲去删。
+
+  真要恢复某个任务，在客户端里用新账号重建一条，名字、提示词、频率
+  照抄，确认能跑之后再删旧的那条。
+
+  不建议直接把旧任务的归属改过来：一旦它和新建的任务重名，两条都会
+  被调度，就会重复执行，比如日志清理一天跑两遍。
+  确实需要整块搬，才用 --with-automations 参数。
 
 回滚
   关掉客户端，把 backups 目录里那份 workbuddy 开头的备份数据库覆盖回

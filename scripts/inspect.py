@@ -106,11 +106,29 @@ def cmd_overview(con):
     print()
 
     if table_exists(con, "automations"):
-        print("=== automations（定时任务，换账号后最容易漏迁） ===")
+        print("=== automations（定时任务） ===")
         cols = columns(con, "automations")
         owner = "owner_user_id" if "owner_user_id" in cols else "user_id"
-        for r in con.execute("select id, name, status, %s from automations" % owner):
-            print("  %s | %s | %s | owner=%s" % (r[0][:8], (r[1] or "")[:24], r[2], r[3]))
+        now = datetime.datetime.now().timestamp() * 1000
+        for r in con.execute(
+            "select id, name, status, %s, deleted_at, next_run_at, last_run_at from automations "
+            "order by created_at" % owner
+        ):
+            aid, name, st, ow, dele, nxt, lastr = r
+            if dele:
+                state = "已删除"
+            elif nxt and nxt < now:
+                state = "调度已停"
+            elif st == "ACTIVE":
+                state = "在跑"
+            else:
+                state = st or "?"
+            print(
+                "  %s | %-18s | %-6s | owner=%s | 下次 %s | 上次 %s"
+                % (aid[:8], (name or "")[:18], state, (ow or "")[:8], ts(nxt) or "-", ts(lastr) or "从未")
+            )
+        print("  判活不要只看 status：软删的行 status 仍是 ACTIVE 但 deleted_at 非空；")
+        print("  停摆的行 next_run_at 早于今天。换账号后剩下的旧 owner 任务通常都是这两种。")
         print()
 
     # 正文核对
