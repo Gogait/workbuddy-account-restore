@@ -1,0 +1,176 @@
+WorkBuddy 换账号后找回旧账号数据
+=================================
+
+一、这个 skill 解决什么问题
+
+在 WorkBuddy 里换了登录账号、重装了、或者切换了用户之后，侧边栏里的
+几十条会话突然只剩一两条，之前的聊天记录好像全没了。
+
+实际情况是：会话按 user_id 存在本机的 SQLite 数据库里，换账号只是换了
+过滤条件，数据既没有删也没有上传，还在原来的位置。把归属改回来就行。
+
+适用：
+  同一台电脑上，换 WorkBuddy 登录账号后会话消失
+  想知道这台机器上有过哪几个账号、各自还剩多少数据
+  想把某次对话的原文翻出来，导出成 Markdown
+
+不适用：
+  换了电脑或重装系统（本地没有正文文件，只能切回旧账号让云端同步）
+  多设备同步（本机改完，别的设备还是看不到）
+  组织或团队空间里的会话（归属由服务端控制）
+
+
+二、怎么用
+
+第一步  体检（只读，不改任何东西）
+
+  python scripts/inspect.py
+
+会列出：这台机器有哪几个账号、各自多少会话、多少条还可用、最近什么时候
+活跃、会话正文文件在不在、spaces 归属、定时任务归属。
+只想看某个账号的会话清单，加参数：
+
+  python scripts/inspect.py --user a1b2c3d4
+
+第二步  演习
+
+  python scripts/migrate.py --old a1b2c3d4 --new e5f6a7b8
+
+账号只写 UUID 前 8 位就行，脚本自己找回完整 ID。这一步只打印会影响多少行，
+不动数据库。看清楚了再往下。
+
+第三步  执行
+
+  python scripts/migrate.py --old a1b2c3d4 --new e5f6a7b8 --apply
+
+脚本会先把数据库做一份一致快照备份到 backups 目录，然后在一个事务里改完，
+最后跑 integrity_check 并抽样核对正文文件。
+
+第四步  完全退出 WorkBuddy 客户端，再重新打开
+
+这一步不能省。侧边栏列表存在渲染进程的内存里，只改数据库不重启，
+界面不会有任何变化，很容易误以为迁移失败。
+
+
+三、只想要对话原文
+
+  python scripts/scan_text.py 关键词
+
+会扫描所有会话正文，列出命中的会话、时间、轮数和上下文片段。
+关键词可以写多个，任一命中就算。
+
+  python scripts/scan_text.py 鹈鹕 --export "E:/AI/workbuddy/导出会话"
+
+加 --export 就把命中的会话导出成 Markdown，每个会话一个文件，按时间
+倒序。导出时会自动剥离 WorkBuddy 注入的 system-reminder、identity_context
+这些系统上下文，只留你和助手真正说的话。
+
+整条会话导出（不筛关键词）：
+
+  python scripts/scan_text.py --session 049d3802 --export "导出目录"
+
+
+四、三条最重要的经验
+
+1. 判断数据库里有没有数据，必须用正常模式打开
+
+   Python 里 sqlite3.connect(数据库路径) 这样开，会连 WAL 文件一起读。
+   如果用只读 URI（file:...?mode=ro）去查，WAL 里已经提交的数据读不到，
+   会显示成一张空表或者只有迁移记录表，看起来就像"数据没了"。
+   这是最容易误判的地方。判据很简单：sessions 表应该有几十上百行，
+   如果是 0 行，先怀疑读法，不要急着下结论。
+
+2. 聊天正文一直都在，位置是 projects 目录
+
+   <用户目录>/.workbuddy/projects/<工作区键>/<会话ID>.jsonl
+
+   每个会话一个 jsonl 文件，里面是完整的一问一答。这个目录不按账号分，
+   换多少次账号都在。所以迁移时一个字都不用搬。
+
+   不要去这些地方找正文，里面没有：
+     space-history        只是空间切换记录
+     tasks                只是任务清单
+     logs/.../sdk/conversations   只有正文长度和哈希，没有文字
+     local_storage        产品配置的压缩缓存
+
+3. 改完必须重启客户端
+
+   界面侧边栏是渲染进程内存里的列表，不重启不刷新。
+
+
+五、迁移到底改了什么
+
+  sessions 表里这些会话的 user_id          旧账号 -> 当前账号
+  sessions 表里这些会话的 space_id          指向当前账号已有的 space
+  automations 表的 owner_user_id            旧账号 -> 当前账号
+  automation_delivery_outbox 的 owner_user_id  旧账号 -> 当前账号
+
+默认只迁本地来源（transport 是 local 或空）的会话。云端来源（cloud、teams）
+的会话留在旧账号，因为那是绑在云端账号上的，改本地归属没有意义，
+反而可能和云端数据对不上。确实要迁就加 --include-cloud。
+
+如果希望保留旧账号原来的空间分组，把 sessions 挂到原来的 space 而不是
+合并进新 space，用 --spaces move。
+
+脚本可以重复跑，第二次执行影响 0 行，不会越迁越乱。
+
+
+六、几个容易踩的坑
+
+数据库被占用，报 database is locked
+  客户端还没退干净。完全退出 WorkBuddy 再跑。
+
+备份不能用复制文件的方式
+  正在运行的 SQLite 直接 copy 会拿到撕裂的半份文件，恢复不了。
+  脚本用的是 SQLite 自带的在线备份接口，做出来是一致快照。
+  要求 SQLite 3.27 以上，inspect.py 会打印版本号。
+
+判断"会话还有效"要看 deleted_at
+  值为空是正常会话，值为 -1 是已从列表移除但仍保留的，两个都算可用。
+  只算空值会少统计一大截。
+
+迁完侧边栏还是看不到
+  先看 sessions 里这些会话的 space_id 指向哪个空间，那个空间是不是
+  已经属于当前账号。侧边栏是按空间分组的，空间不对就不会显示。
+
+用户级记忆文件不会跟着迁
+  <用户目录>/.workbuddy/user-<旧ID>-personal/MEMORY.md
+  需要的话手工复制到 user-<新ID>-personal/MEMORY.md。
+  写文件要用 utf-8 加 newline='' 的方式，否则换行符会被改写。
+
+定时任务最容易漏
+  只迁会话不迁 automations，定时任务还挂在旧账号上，不会执行。
+  迁之前先看看有没有同名重复任务，两条都启用会重复跑。
+  比如"清理沙箱日志"这种，宁可删掉旧的那条，别两条都留着。
+
+回滚
+  关掉客户端，把 backups 目录里那份 workbuddy 开头的备份数据库覆盖回
+  <用户目录>/.workbuddy/workbuddy.db，
+  同时删掉同目录下的 workbuddy.db-wal 和 workbuddy.db-shm。
+
+
+七、文件清单
+
+  SKILL.md              给 AI 看的完整说明，含表结构、SQL 语义、验证清单
+  说明.txt              本文件，给人看的操作手册
+  scripts/inspect.py    只读体检
+  scripts/migrate.py    归属迁移，默认演习
+  scripts/scan_text.py  正文搜索与 Markdown 导出
+  backups/              迁移时自动生成的一致快照备份
+
+
+八、这个 skill 的来源
+
+2026-12-10 实战整理。当时 WorkBuddy 换了登录账号，侧边栏只剩 1 条会话，
+一开始误判成"聊天正文在云端、本机没有副本"，结论下早了。重新排查后
+发现：
+
+  本机三个账号目录，记作 A（更早的，已停用）、B（上一个，仍活跃）、C（当时在用的）
+  B 名下 110 条会话，正文全部完好躺在 projects 目录里
+  只因为 user_id 是 B，账号 C 过滤掉了看不见
+
+照着同月早些时候同样的恢复思路（那次也遇到过换账号），把 B 的 108 条
+会话迁到 C，2 条云端来源的保留不动。重启后全部回来了。
+
+那次留下的教训就是上面第四节三条，尤其是第一条：用只读模式查库，
+看到空表就断言数据没了，是这次走弯路的直接原因。
